@@ -1,0 +1,7 @@
+{
+    "env": [
+        { "REMATCHING": "C:/Houdini/packages/rematching_houdini" },
+        { "PYTHONPATH": { "value": "$REMATCHING/python", "method": "prepend" } }
+    ],
+    "path": "$REMATCHING"
+}

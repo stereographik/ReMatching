@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <toolshelf name="rematching" label="ReMatching">
+    <memberTool name="rematching_remesh_tool"/>
+    <memberTool name="rematching_rebuild_hda"/>
+  </toolshelf>
+
+  <tool name="rematching_remesh_tool" label="ReMatching Remesh" icon="SOP_remesh">
+    <helpText><![CDATA[Remesh the selected geometry to a target number of points (ReMatching).]]></helpText>
+    <script scriptType="python"><![CDATA[import rematching_houdini.shelf as rm
+rm.remesh_tool(kwargs)]]></script>
+  </tool>
+
+  <tool name="rematching_rebuild_hda" label="Rebuild Asset" icon="MISC_digital_asset">
+    <helpText><![CDATA[Write the ReMatching Remesh asset again (otls/rematching_remesh.hda).]]></helpText>
+    <script scriptType="python"><![CDATA[import rematching_houdini.shelf as rm
+rm.rebuild_hda(kwargs)]]></script>
+  </tool>
+</shelfDocument>

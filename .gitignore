@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+build/
+/otls/*.hda
+/otls/*.hdalc
+/otls/*.hdanc
+/otls/backup/
