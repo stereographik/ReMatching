@@ -1,247 +1,244 @@
-# ReMatching Remesh pour Houdini
+# ReMatching Remesh for Houdini
 
-Un SOP Houdini, **ReMatching Remesh**, qui remaille une surface triangulée
-pour obtenir un nombre de points choisi. Il utilise l'algorithme de l'article :
+A Houdini SOP, **ReMatching Remesh**, that remeshes a triangulated surface to
+a chosen number of points. It uses the algorithm from the paper:
 
 > F. Maggioli, D. Baieri, E. Rodolà, S. Melzi,
 > *ReMatching: Low-Resolution Representations for Scalable Shape Correspondence*,
 > [arXiv:2305.09274](https://arxiv.org/abs/2305.09274).
-> Implémentation de référence en C++ : [filthynobleman/rematching](https://github.com/filthynobleman/rematching).
+> Reference C++ implementation: [filthynobleman/rematching](https://github.com/filthynobleman/rematching).
 
-Ce dépôt est le portage pour Houdini du plugin Blender
+This repository is the Houdini port of the Blender plugin
 [filthynobleman/rematching-blender-plugin](https://github.com/filthynobleman/rematching-blender-plugin).
-Il reprend tel quel le **moteur** de ce plugin, sous licence MIT : un cœur
-C++17 sans dépendance et une version Python/NumPy de secours, qui donnent des
-résultats identiques au bit près. Il expose les mêmes réglages. Pour une même
-entrée et les mêmes réglages, il produit **les mêmes points et les mêmes
-triangles orientés** que le plugin Blender et que le programme `Remesh` de
-l'implémentation de référence. La partie propre à Houdini est l'intégration :
-l'asset, le cook, le cache, le transfert d'attributs et l'étagère.
+It reuses that plugin's **engine** as is, under the MIT license: a C++17 core
+with no dependencies and a Python/NumPy fallback, which give bit-identical
+results. It exposes the same settings. For the same input and settings, it
+produces **the same points and the same oriented triangles** as the Blender
+plugin and as the `Remesh` program of the reference implementation. The
+Houdini-specific part is the integration: the asset, the cook, the cache, the
+attribute transfer and the shelf.
 
-**Statut : version 0.1.0, pas encore essayée dans Houdini.** Le moteur et la
-logique du SOP sont testés hors de Houdini (voir [Tests](#tests)). En revanche,
-la création de l'asset et les appels à l'API `hou` n'ont pas encore été lancés
-dans un vrai Houdini.
-
----
-
-## Ce que fait l'algorithme
-
-Le moteur suit les mêmes étapes que l'application `Remesh` de référence. Les
-noms entre parenthèses sont ceux des fichiers C++ d'origine.
-
-1. **Réparation des non-variétés** (`clean.cpp`, `MakeManifold`). Quand une
-   arête est partagée par plus de deux triangles, seuls les deux plus grands
-   sont gardés. Quand les triangles autour d'un sommet forment plusieurs
-   éventails, le sommet est dédoublé.
-2. **Rééchantillonnage**, optionnel (`preprocess.cpp`). Les arêtes plus
-   longues que `2·√(A / (4·N·√3))` sont coupées en leur milieu, où A est
-   l'aire totale et N le nombre de points visé. On recommence jusqu'à 64 fois.
-   Le maillage devient ainsi plus régulier avant l'échantillonnage.
-3. **Échantillonnage du point le plus éloigné sur un Voronoï géodésique**
-   (`graph.cpp`, `voronoifps.cpp`). L'algorithme choisit un premier sommet
-   selon la graine. Il ajoute ensuite, un par un, le sommet le plus éloigné de
-   tous ceux déjà choisis, jusqu'au nombre visé. Les distances sont calculées
-   par l'algorithme de Dijkstra sur le graphe des arêtes. Chaque sommet est
-   rattaché à la cellule de Voronoï de l'échantillon le plus proche. Le poids
-   d'une arête dépend du réglage *Isophotic Weight* (t) :
-   - t = 0 : longueur de l'arête, comme dans l'implémentation de référence ;
-   - 0 < t < 1 : `(1 − t)·L/L̄ + t·angle`, où L̄ est la longueur moyenne des
-     arêtes et *angle* l'angle entre les normales des deux extrémités
-     (métrique isophotique) ;
-   - t = 1 : l'angle seul, la longueur ne servant qu'à départager les égalités.
-4. **Raffinement « flat-union »** (`flatunion.cpp`, `regiondict.cpp`). Tant
-   que les cellules ne forment pas un maillage dual valide (par exemple deux
-   cellules voisines par plusieurs bords disjoints), des échantillons sont
-   ajoutés là où ça coince. Ce raffinement s'arrête au plus tard après
-   *Max Flat-Union Iterations* passes (200 par défaut). C'est pourquoi le
-   résultat peut compter un peu plus de points que demandé.
-5. **Reconstruction** (`reconstruction.cpp`). Chaque échantillon devient un
-   point du résultat. Chaque triangle d'entrée dont les trois sommets tombent
-   dans trois cellules différentes donne un triangle de sortie, avec
-   l'orientation du triangle d'entrée. Les doublons sont éliminés.
-6. **Nettoyage** (`clean.cpp`, `CleanUp`). Les points plus proches que 10⁻⁴
-   fois la diagonale de la boîte englobante sont fusionnés. Les non-variétés
-   sont réparées une seconde fois. Si *Remove Small Parts* est activé, les
-   morceaux de moins de 1 % de l'aire totale ou de 3 triangles au plus sont
-   supprimés. Si tous les morceaux devaient disparaître, le plus grand est gardé.
-
-En plus du maillage, le moteur renvoie le lien entre la sortie et l'entrée :
-
-- **une recette par point de sortie** : jusqu'à 3 points d'entrée et leurs
-  poids barycentriques ;
-- **le triangle source de chaque triangle de sortie**, avec la correspondance
-  coin à coin.
-
-C'est ce lien qui permet à l'intégration Houdini de reconstruire la sortie à
-partir de l'entrée vivante.
+**Status: version 0.1.0, not yet tried in Houdini.** The engine and the SOP
+logic are tested outside Houdini (see [Tests](#tests)). However, building the
+asset and the calls to the `hou` API have not yet been run in a real Houdini.
 
 ---
 
-## Le SOP dans Houdini
+## What the algorithm does
 
-### Réseau interne de l'asset
+The engine follows the same steps as the reference `Remesh` application. The
+names in parentheses are those of the original C++ files.
+
+1. **Non-manifold repair** (`clean.cpp`, `MakeManifold`). When an edge is
+   shared by more than two triangles, only the two largest are kept. When the
+   triangles around a vertex form several fans, the vertex is split.
+2. **Resampling**, optional (`preprocess.cpp`). Edges longer than
+   `2·√(A / (4·N·√3))` are split at their midpoint, where A is the total area
+   and N the target point count. This is repeated up to 64 times. It makes
+   the mesh more even before sampling.
+3. **Farthest point sampling on a geodesic Voronoi diagram** (`graph.cpp`,
+   `voronoifps.cpp`). The algorithm picks a first vertex from the seed. It
+   then adds, one at a time, the vertex farthest from all those already
+   chosen, until the target count is reached. Distances are computed with
+   Dijkstra's algorithm on the edge graph. Each vertex belongs to the Voronoi
+   cell of its nearest sample. The weight of an edge depends on the
+   *Isophotic Weight* setting (t):
+   - t = 0: edge length, as in the reference implementation;
+   - 0 < t < 1: `(1 − t)·L/L̄ + t·angle`, where L̄ is the mean edge length and
+     *angle* the angle between the normals at the two endpoints (isophotic
+     metric);
+   - t = 1: the angle alone, with the length only breaking ties.
+4. **"Flat-union" refinement** (`flatunion.cpp`, `regiondict.cpp`). As long as
+   the cells do not form a valid dual mesh (for example, two neighboring cells
+   that touch along several disjoint borders), samples are added where the
+   problem is. This refinement stops after at most *Max Flat-Union
+   Iterations* passes (200 by default). This is why the result can have a few
+   more points than requested.
+5. **Reconstruction** (`reconstruction.cpp`). Each sample becomes a point of
+   the result. Each input triangle whose three vertices fall in three
+   different cells gives an output triangle, with the orientation of the
+   input triangle. Duplicates are removed.
+6. **Clean-up** (`clean.cpp`, `CleanUp`). Points closer than 10⁻⁴ times the
+   bounding-box diagonal are merged. Non-manifold parts are repaired a second
+   time. If *Remove Small Parts* is on, parts under 1% of the total area or
+   with 3 triangles or fewer are removed. If every part would be removed, the
+   largest one is kept.
+
+Besides the mesh, the engine returns how the output relates to the input:
+
+- **a recipe for each output point**: up to 3 input points and their
+  barycentric weights;
+- **the source triangle of each output triangle**, with the corner-to-corner
+  correspondence.
+
+This relation is what lets the Houdini integration rebuild the output from
+the live input.
+
+---
+
+## The SOP in Houdini
+
+### The asset's internal network
 
 ```
-entrée ─► convert (en polygones)
-       ─► wrangle : ne garder que les polygones fermés
-       ─► divide : triangulation
-       ─► wrangle : noter les 3 points de chaque triangle (__rm_a/b/c)
-       ─► Python SOP : remaillage, cache, transfert d'attributs
-       ─► sortie
+input ─► convert (to polygons)
+      ─► wrangle: keep only closed polygons
+      ─► divide: triangulation
+      ─► wrangle: record the 3 points of each triangle (__rm_a/b/c)
+      ─► Python SOP: remeshing, cache, attribute transfer
+      ─► output
 ```
 
-Les courbes, les polygones ouverts, les primitives empaquetées et les volumes
-sont ignorés. Les polygones à plus de trois côtés sont triangulés avant le
-calcul.
+Curves, open polygons, packed primitives and volumes are ignored. Polygons
+with more than three sides are triangulated before the computation.
 
-### Calcul et reconstruction
+### Computation and rebuild
 
-Comme dans le plugin Blender, le travail se fait en deux temps :
+As in the Blender plugin, the work is done in two stages:
 
-- **Calcul** (lent, mis en cache par nœud). L'algorithme ne tourne à nouveau
-  que dans quatre cas : un réglage change ; le nombre de points ou la liste
-  des triangles de l'entrée change ; on appuie sur *Recompute* ; ou, si
-  *Recompute When Points Move* est activé, un point de l'entrée bouge.
-- **Reconstruction** (rapide, à chaque cook). La sortie est refaite à partir
-  du résultat en cache et de l'entrée **actuelle**. Les positions suivent donc
-  une entrée déformée ou animée sans nouveau calcul. Le plugin Blender, lui, ne
-  gère pas l'animation.
+- **Computation** (slow, cached per node). The algorithm only runs again in
+  four cases: a setting changes; the point count or the triangle list of the
+  input changes; *Recompute* is pressed; or, if *Recompute When Points Move*
+  is on, an input point moves.
+- **Rebuild** (fast, every cook). The output is rebuilt from the cached
+  result and the **current** input. Positions therefore follow a deforming or
+  animated input without a new computation. The Blender plugin does not
+  support animation.
 
-Le cache vit en mémoire, avec 16 entrées au plus. Il est perdu à la fermeture
-de la session : à la réouverture du `.hip`, le calcul est refait au premier
-cook. Pour un maillage lourd, place un *File Cache* après le nœud.
+The cache lives in memory, with at most 16 entries. It is lost when the
+session closes: when the `.hip` file is reopened, the computation runs again
+on the first cook. For a heavy mesh, put a *File Cache* after the node.
 
-### Transfert des données
+### Data transfer
 
-| Donnée | Règle |
+| Data | Rule |
 |---|---|
-| `P` et attributs de points flottants (Cd, N, pscale…) | moyenne pondérée des points d'entrée de la recette, avec leurs poids barycentriques |
-| Attributs de points entiers ou chaînes | valeur du point d'entrée de plus grand poids |
-| Attributs de vertex (uv…) | copiés depuis le coin correspondant du triangle d'entrée source |
-| Attributs de primitives (`shop_materialpath`, `name`…) | copiés depuis le triangle d'entrée source |
-| Attributs de détail | inchangés |
-| Groupes de points | appartenance du point d'entrée de plus grand poids |
-| Groupes de primitives | appartenance du triangle d'entrée source |
-| Attributs tableaux, groupes d'arêtes et de vertex | non transférés |
+| `P` and float point attributes (Cd, N, pscale…) | weighted average of the recipe's input points, with their barycentric weights |
+| Integer or string point attributes | value of the input point with the largest weight |
+| Vertex attributes (uv…) | copied from the matching corner of the source input triangle |
+| Primitive attributes (`shop_materialpath`, `name`…) | copied from the source input triangle |
+| Detail attributes | unchanged |
+| Point groups | membership of the input point with the largest weight |
+| Primitive groups | membership of the source input triangle |
+| Array attributes, edge and vertex groups | not transferred |
 
-Les attributs de vertex sont transférés selon la même règle que dans le plugin
-Blender. Une UV de sortie est donc la valeur d'un coin d'entrée situé dans la
-même cellule de Voronoï, et non une valeur interpolée à la position exacte du
-point. Les normales interpolées ne sont pas renormalisées. Ajoute un
-*Normal SOP* après le nœud si besoin.
+Vertex attributes follow the same rule as in the Blender plugin. An output
+UV is therefore the value of an input corner located in the same Voronoi
+cell, not a value interpolated at the exact position of the point.
+Interpolated normals are not renormalized. Add a *Normal SOP* after the node
+if needed.
 
-### Paramètres
+### Parameters
 
-| Paramètre | Équivalent Blender | Défaut | Effet |
+| Parameter | Blender equivalent | Default | Effect |
 |---|---|---|---|
-| Target Points | Target Vertices | 1000 | nombre de points visé (minimum 4). Le résultat peut en compter un peu plus. |
-| Uniform Resampling | Uniform Resampling | off | étape 2 ci-dessus |
-| Remove Small Parts | Remove Small Parts | on | suppression des petits morceaux à l'étape 6 |
-| Isophotic Weight | Isophotic Weight | 0 | métrique de l'étape 3, entre 0 et 1 |
-| Recompute | bouton Refresh | — | force un nouveau calcul |
-| Info | boîte d'information | — | nombre de points et de triangles, nombre de points d'entrée, temps de calcul, moteur utilisé |
-| *Advanced* › Recompute When Points Move | — | off | refait le calcul quand des points bougent, et pas seulement quand la topologie change |
-| *Advanced* › Use Native Library | préférence de l'add-on | on | moteur C++ si la bibliothèque se charge, sinon moteur Python |
-| *Advanced* › Seed | — | 0 | choix du premier échantillon |
-| *Advanced* › Max Flat-Union Iterations | — | 200 | limite de l'étape 4 |
-| *Advanced* › Transfer Attributes / Transfer Groups | — | on | active ou coupe le transfert des données |
+| Target Points | Target Vertices | 1000 | target point count (minimum 4). The result can have a few more. |
+| Uniform Resampling | Uniform Resampling | off | step 2 above |
+| Remove Small Parts | Remove Small Parts | on | removal of small parts in step 6 |
+| Isophotic Weight | Isophotic Weight | 0 | metric of step 3, between 0 and 1 |
+| Recompute | Refresh button | — | forces a new computation |
+| Info | info box | — | point and triangle counts, input point count, computation time, engine used |
+| *Advanced* › Recompute When Points Move | — | off | recomputes when points move, not only when the topology changes |
+| *Advanced* › Use Native Library | add-on preference | on | C++ engine if the library loads, otherwise the Python engine |
+| *Advanced* › Seed | — | 0 | choice of the first sample |
+| *Advanced* › Max Flat-Union Iterations | — | 200 | limit of step 4 |
+| *Advanced* › Transfer Attributes / Transfer Groups | — | on | turns the data transfer on or off |
 
-Le nœud signale aussi le résultat dans ses messages et prévient s'il a dû
-utiliser le moteur Python ou s'il a ignoré un attribut.
+The node also reports the result in its messages, and warns when it had to
+use the Python engine or skipped an attribute.
 
 ---
 
 ## Installation (Houdini 20.5 / 21)
 
-1. Clone ou télécharge ce dépôt, par exemple dans
+1. Clone or download this repository, for example into
    `C:/Houdini/packages/rematching`.
-2. Copie `rematching.json` dans le dossier `packages` de tes préférences
-   Houdini (par exemple `Documents/houdini21.0/packages/`). Dans ce fichier,
-   remplace la valeur de `REMATCHING` par le chemin du dossier de l'étape 1.
-3. Lance Houdini, puis affiche l'étagère : **+ › Shelves › ReMatching**.
-4. Clique sur **ReMatching Remesh**. À la première utilisation, l'asset est
-   écrit dans `otls/rematching_remesh.hda` et installé, puis le nœud est posé
-   sur la géométrie sélectionnée. Ensuite, le nœud est aussi disponible dans
-   le menu Tab, sous **Polygon › ReMatching Remesh**.
+2. Copy `rematching.json` into the `packages` folder of your Houdini
+   preferences (for example `Documents/houdini21.0/packages/`). In that file,
+   set the value of `REMATCHING` to the folder from step 1.
+3. Start Houdini, then show the shelf: **+ › Shelves › ReMatching**.
+4. Click **ReMatching Remesh**. On first use, the asset is written to
+   `otls/rematching_remesh.hda` and installed, then the node is placed on the
+   selected geometry. After that, the node is also available in the Tab menu,
+   under **Polygon › ReMatching Remesh**.
 
-Pour écrire l'asset sans interface : `hython scripts/build_hda.py [sortie.hda]`.
-Avec une licence Indie ou Apprentice, l'asset est écrit en `.hdalc` ou en
-`.hdanc`. Le bouton **Rebuild Asset** de l'étagère réécrit l'asset, par exemple
-après une mise à jour du dépôt.
+To write the asset without the UI: `hython scripts/build_hda.py [output.hda]`.
+With an Indie or Apprentice license, the asset is written as `.hdalc` or
+`.hdanc`. The shelf's **Rebuild Asset** button writes the asset again, for
+example after updating the repository.
 
-### Bibliothèque native
+### Native library
 
-Des binaires précompilés sont fournis dans `python/rematching_houdini/lib/` :
+Prebuilt binaries are provided in `python/rematching_houdini/lib/`:
 
-- `rematching_native.dll` pour Windows x64, compilée avec MinGW-w64, liée en
-  statique, sans autre dépendance que les DLL système ;
-- `librematching_native.so` pour Linux x64.
+- `rematching_native.dll` for Windows x64, built with MinGW-w64, statically
+  linked, with no dependency other than system DLLs;
+- `librematching_native.so` for Linux x64.
 
-Sous macOS, ou pour recompiler :
+On macOS, or to rebuild:
 
 ```
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-Le résultat est copié automatiquement dans `python/rematching_houdini/lib/`.
-La compilation désactive la contraction FMA et les optimisations
-mathématiques agressives, pour rester identique au moteur Python. Sans la
-bibliothèque, le moteur Python prend le relais : même résultat, mais plus lent
-(Houdini fournit NumPy).
+The result is copied automatically into `python/rematching_houdini/lib/`.
+The build disables FMA contraction and aggressive math optimizations, so that
+it stays identical to the Python engine. Without the library, the Python
+engine takes over: same result, but slower (Houdini ships NumPy).
 
 ---
 
-## Organisation du dépôt
+## Repository layout
 
 ```
-rematching.json                     fichier de package Houdini
+rematching.json                     Houdini package file
 python/rematching_houdini/
-    core_py.py                      moteur Python/NumPy        ┐
-    native.py                       liaison ctypes du moteur C++│ repris du plugin
-    engine.py                       choix du moteur            ┘ Blender, inchangés
-    lib/                            bibliothèques natives précompilées
-    sop.py                          cook du Python SOP : lecture, cache, reconstruction
-    transfer.py                     règles de reconstruction (NumPy pur, sans hou)
-    hda_builder.py                  construction de l'asset (paramètres, réseau, aide)
-    shelf.py                        outils de l'étagère
-toolbar/rematching.shelf            étagère « ReMatching »
-scripts/build_hda.py                construction de l'asset avec hython
-otls/                               emplacement de l'asset généré (ignoré par git)
-native/                             sources C++17 et en-tête C (API rm_remesh)
-CMakeLists.txt                      compilation de la bibliothèque native
-tests/                              tests exécutables sans Houdini
+    core_py.py                      Python/NumPy engine          ┐
+    native.py                       ctypes binding of the C++    │ taken unchanged
+                                    engine                       │ from the Blender
+    engine.py                       engine selection             ┘ plugin
+    lib/                            prebuilt native libraries
+    sop.py                          Python SOP cook: reading, cache, rebuild
+    transfer.py                     rebuild rules (pure NumPy, no hou)
+    hda_builder.py                  asset builder (parameters, network, help)
+    shelf.py                        shelf tools
+toolbar/rematching.shelf            "ReMatching" shelf
+scripts/build_hda.py                builds the asset with hython
+otls/                               location of the generated asset (ignored by git)
+native/                             C++17 sources and C header (rm_remesh API)
+CMakeLists.txt                      native library build
+tests/                              tests that run without Houdini
 ```
 
 ## Tests
 
 ```
-python tests/test_parity.py --quick   # moteur C++ et moteur Python identiques au bit près
-python tests/test_sop.py              # logique du SOP avec un faux module hou
+python tests/test_parity.py --quick   # C++ and Python engines bit-identical
+python tests/test_sop.py              # SOP logic with a stand-in hou module
 ```
 
-`test_parity.py` compare les deux moteurs sur des maillages procéduraux, y
-compris dégénérés ou non-variétés, pour plusieurs combinaisons de réglages :
-168 cas sur 168 sont identiques avec la bibliothèque Linux.
+`test_parity.py` compares the two engines on procedural meshes, including
+degenerate and non-manifold ones, for several combinations of settings: 168
+out of 168 cases are identical with the Linux library.
 
-`test_sop.py` vérifie cinq points : la sortie du SOP est égale à celle du
-moteur ; les attributs et les groupes sont bien transférés ; la sortie suit
-une entrée déformée sans nouveau calcul ; le calcul est refait quand *Recompute
-When Points Move* est activé ; une entrée vide donne une erreur claire.
+`test_sop.py` checks five things: the SOP's output equals the engine's;
+attributes and groups are transferred correctly; the output follows a
+deformed input without a new computation; the computation runs again when
+*Recompute When Points Move* is on; an empty input gives a clear error.
 
-Le faux module `hou` permet de vérifier la logique, pas l'API réelle. Les
-tests dans Houdini restent à faire, tout comme l'exécution de la DLL Windows,
-qui n'a pas pu être lancée lors de la compilation.
+The stand-in `hou` module checks the logic, not the real API. Tests inside
+Houdini are still to be done, as is running the Windows DLL, which could not
+be executed when it was built.
 
-## Licence et crédits
+## License and credits
 
-Le code est sous licence MIT (voir `LICENSE`). Le moteur (`core_py.py`,
-`native.py`, `engine.py`, `native/`) vient du plugin Blender ReMatching (MIT),
-lui-même dérivé de l'implémentation de référence de Filippo Maggioli (MIT).
-Leurs licences d'origine sont jointes : `LICENSE.blender-plugin` et
+The code is under the MIT license (see `LICENSE`). The engine (`core_py.py`,
+`native.py`, `engine.py`, `native/`) comes from the ReMatching Blender plugin
+(MIT), itself derived from Filippo Maggioli's reference implementation (MIT).
+Their original licenses are included: `LICENSE.blender-plugin` and
 `LICENSE.rematching`.
 
-Pour citer l'algorithme : Maggioli, Baieri, Rodolà, Melzi, *ReMatching:
+To cite the algorithm: Maggioli, Baieri, Rodolà, Melzi, *ReMatching:
 Low-Resolution Representations for Scalable Shape Correspondence*,
 arXiv:2305.09274.
